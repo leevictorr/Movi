@@ -33,9 +33,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.group2.movi.domain.model.Task
-import com.group2.movi.domain.model.TaskStatus
 import com.group2.movi.ui.components.EmptyState
 import com.group2.movi.ui.theme.MoviAccent
+import java.util.Date
 import java.text.SimpleDateFormat
 import java.util.Locale
 
@@ -47,7 +47,7 @@ fun EarningsScreen(
 ) {
     val tasks by vm.myCarrierTasks.collectAsState()
     val (week, month, all) = vm.earnings(tasks)
-    val completed = tasks.filter { it.status == TaskStatus.DELIVERED || it.status == TaskStatus.CONFIRMED }
+    val completed = tasks.filter(::countsTowardsEarnings)
 
     Scaffold(
         topBar = {
@@ -112,13 +112,13 @@ private fun EarningsCard(label: String, amount: Double, modifier: Modifier = Mod
 @Composable
 private fun EarningsRow(task: Task) {
     val sdf = SimpleDateFormat("d MMM, HH:mm", Locale.getDefault())
-    val earned = (task.finalPrice ?: task.offeredPrice).toInt()
+    val earned = earningAmount(task).toInt()
     Card(shape = RoundedCornerShape(10.dp)) {
         Row(modifier = Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(task.title.ifBlank { "(untitled)" }, fontWeight = FontWeight.Medium)
                 Text(
-                    task.deliveredAt?.toDate()?.let { sdf.format(it) } ?: "—",
+                    earningTimestampMillis(task)?.let { sdf.format(Date(it)) } ?: "—",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

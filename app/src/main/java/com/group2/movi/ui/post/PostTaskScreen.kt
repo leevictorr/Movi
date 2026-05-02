@@ -27,6 +27,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -39,15 +40,18 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -60,8 +64,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.hilt.navigation.compose.hiltViewModel
 import coil.compose.AsyncImage
-import com.group2.movi.domain.model.CrossingPort
+import com.group2.movi.domain.model.ComplianceAlert
+import com.group2.movi.domain.model.ComplianceChecker
+import com.group2.movi.domain.model.ComplianceSeverity
 import com.group2.movi.domain.model.TaskCategory
+import com.group2.movi.ui.components.displayablePlace
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -74,6 +81,7 @@ fun PostTaskScreen(
     vm: PostTaskViewModel = hiltViewModel()
 ) {
     val state by vm.state.collectAsState()
+    var complianceDialog by remember { mutableStateOf<ComplianceDialogState?>(null) }
 
     LaunchedEffect(state.submitted) { if (state.submitted) onPosted() }
 
@@ -97,7 +105,7 @@ fun PostTaskScreen(
             when (state.step) {
                 0 -> Step1Category(state, vm)
                 1 -> Step2Locations(state, vm)
-                2 -> Step3PortTiming(state, vm)
+                2 -> Step3Timing(state, vm)
                 3 -> Step4PriceReview(state, vm)
             }
 
@@ -115,8 +123,34 @@ fun PostTaskScreen(
                     ) { Text("Back") }
                 }
                 Button(
-                    onClick = { if (state.step == 3) vm.submit() else vm.next() },
-                    enabled = state.stepValid && !state.submitting,
+                    onClick = {
+                        if (state.step == 3) {
+                            val alerts = ComplianceChecker.checkTaskCompliance(buildTaskDraft(state))
+                            val blocking = alerts.filter { it.severity == ComplianceSeverity.BLOCKING }
+                            val warnings = alerts.filter { it.severity == ComplianceSeverity.WARNING }
+                            when {
+                                blocking.isNotEmpty() -> {
+                                    complianceDialog = ComplianceDialogState(
+                                        alerts = blocking,
+                                        blocking = true
+                                    )
+                                }
+                                warnings.isNotEmpty() -> {
+                                    complianceDialog = ComplianceDialogState(
+                                        alerts = warnings,
+                                        blocking = false
+                                    )
+                                }
+                                else -> vm.submit()
+                            }
+                        } else {
+                            vm.next()
+                        }
+                    },
+                    enabled = state.stepValid
+                        && !state.submitting
+                        && !state.uploadingPhoto
+                        && state.photoReadyForSubmit,
                     modifier = Modifier.weight(1f).height(52.dp)
                 ) {
                     if (state.submitting) CircularProgressIndicator(modifier = Modifier.height(20.dp))
@@ -124,6 +158,43 @@ fun PostTaskScreen(
                 }
             }
         }
+    }
+
+    complianceDialog?.let { dialog ->
+        AlertDialog(
+            onDismissRequest = { complianceDialog = null },
+            title = { Text(if (dialog.blocking) "Task blocked" else "Review compliance notices") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    dialog.alerts.forEach { alert ->
+                        Text(
+                            "• ${alert.title}: ${alert.message}",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                        Text(
+                            "Action: ${alert.suggestedAction}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                if (!dialog.blocking) {
+                    Button(onClick = {
+                        complianceDialog = null
+                        vm.submit()
+                    }) {
+                        Text("I understand, post task")
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { complianceDialog = null }) {
+                    Text(if (dialog.blocking) "Go back and edit" else "Cancel")
+                }
+            }
+        )
     }
 }
 
@@ -147,7 +218,6 @@ private fun StepProgress(current: Int, total: Int) {
 
 @Composable
 private fun Step1Category(state: PostFormState, vm: PostTaskViewModel) {
-    val ctx = LocalContext.current
     val pickImage = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
     ) { uri: Uri? -> vm.selectPhoto(uri) }
@@ -212,46 +282,68 @@ private fun Step1Category(state: PostFormState, vm: PostTaskViewModel) {
             }
         }
     }
+
+    when {
+        state.uploadingPhoto -> Text(
+            "Uploading photo...",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        state.hasUploadedPhoto -> Text(
+            "Photo uploaded. It will appear in Task Details after posting.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.primary
+        )
+        state.photoUploadError != null -> Text(
+            state.photoUploadError,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.error
+        )
+    }
 }
 
 @Composable
 private fun Step2Locations(state: PostFormState, vm: PostTaskViewModel) {
     Text("Where is it going?", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
     Text(
-        "Enter pickup and drop-off addresses. You can paste a Google Maps link.",
+        "Search pickup and drop-off addresses. Tap the 🔗 button to paste a Google Maps link or lat,lng instead.",
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant
     )
-    OutlinedTextField(
+    com.group2.movi.ui.components.PlacePickerField(
+        label = "Pickup address",
         value = state.pickupAddress,
-        onValueChange = vm::setPickupAddress,
-        label = { Text("Pickup address") },
+        onPlaceSelected = { addr, loc, placeId -> vm.setPickupPlace(addr, loc, placeId) },
+        onPasteFallback = { raw -> vm.setPickupFromPaste(raw) },
         modifier = Modifier.fillMaxWidth()
     )
-    OutlinedTextField(
+    state.pickupLocation?.let {
+        Text(
+            "Pickup coordinates: %.4f, %.4f".format(it.latitude, it.longitude),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.primary
+        )
+    }
+    com.group2.movi.ui.components.PlacePickerField(
+        label = "Drop-off address",
         value = state.dropoffAddress,
-        onValueChange = vm::setDropoffAddress,
-        label = { Text("Drop-off address") },
+        onPlaceSelected = { addr, loc, placeId -> vm.setDropoffPlace(addr, loc, placeId) },
+        onPasteFallback = { raw -> vm.setDropoffFromPaste(raw) },
         modifier = Modifier.fillMaxWidth()
     )
+    state.dropoffLocation?.let {
+        Text(
+            "Drop-off coordinates: %.4f, %.4f".format(it.latitude, it.longitude),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.primary
+        )
+    }
 }
 
 @Composable
-private fun Step3PortTiming(state: PostFormState, vm: PostTaskViewModel) {
-    Text("Crossing port & deadline", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+private fun Step3Timing(state: PostFormState, vm: PostTaskViewModel) {
+    Text("Direction & deadline", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
 
-    Text("Port", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        CrossingPort.ALL.forEach { port ->
-            PortRow(
-                label = CrossingPort.label(port),
-                selected = state.crossingPort == port,
-                onClick = { vm.setPort(port) }
-            )
-        }
-    }
-
-    Spacer(Modifier.size(4.dp))
     Text("Direction", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         FilterChip(
@@ -287,26 +379,6 @@ private fun Step3PortTiming(state: PostFormState, vm: PostTaskViewModel) {
 }
 
 @Composable
-private fun PortRow(label: String, selected: Boolean, onClick: () -> Unit) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(8.dp))
-            .border(
-                width = if (selected) 2.dp else 1.dp,
-                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
-                shape = RoundedCornerShape(8.dp)
-            )
-            .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Text(label, modifier = Modifier.weight(1f))
-        if (selected) Icon(Icons.Filled.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-    }
-}
-
-@Composable
 private fun DeadlinePicker(deadlineMs: Long?, onSelect: (Long) -> Unit) {
     val ctx = LocalContext.current
     val sdf = remember { SimpleDateFormat("EEE, d MMM · HH:mm", Locale.getDefault()) }
@@ -335,12 +407,30 @@ private fun DeadlinePicker(deadlineMs: Long?, onSelect: (Long) -> Unit) {
 
 @Composable
 private fun Step4PriceReview(state: PostFormState, vm: PostTaskViewModel) {
+    val complianceAlerts = remember(
+        state.category,
+        state.title,
+        state.description,
+        state.priceHkd,
+        state.declaredItemValueHkd
+    ) {
+        ComplianceChecker.checkTaskCompliance(buildTaskDraft(state))
+    }
     Text("Price & review", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
 
     OutlinedTextField(
         value = state.priceHkd,
         onValueChange = vm::setPrice,
         label = { Text("Price offered (HKD, min 5)") },
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth()
+    )
+
+    OutlinedTextField(
+        value = state.declaredItemValueHkd,
+        onValueChange = vm::setDeclaredItemValue,
+        label = { Text("Declared item value (HKD, optional)") },
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
         singleLine = true,
         modifier = Modifier.fillMaxWidth()
@@ -354,16 +444,48 @@ private fun Step4PriceReview(state: PostFormState, vm: PostTaskViewModel) {
             Text("Summary", fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.size(8.dp))
             Text("• ${state.category}: ${state.title}")
-            Text("• From: ${state.pickupAddress}")
-            Text("• To: ${state.dropoffAddress}")
-            Text("• Via: ${CrossingPort.label(state.crossingPort)}")
+            Text("• From: ${displayablePlace(state.pickupAddress, "Pickup location")}")
+            Text("• To: ${displayablePlace(state.dropoffAddress, "Drop-off location")}")
+            if (state.pickupLocation != null && state.dropoffLocation != null) {
+                Text("• Geo matching: enabled")
+            }
             Text("• Direction: ${if (state.direction == "HK_TO_SZ") "HK → Shenzhen" else "Shenzhen → HK"}")
             state.deadlineEpochMs?.let {
                 val sdf = SimpleDateFormat("EEE, d MMM · HH:mm", Locale.getDefault())
                 Text("• Deadline: ${sdf.format(Date(it))}")
             }
             if (state.isUrgent) Text("• Urgent: yes")
+            when {
+                state.hasUploadedPhoto -> Text("• Item photo: uploaded")
+                state.hasSelectedPhoto -> Text(
+                    "• Item photo: upload failed, please choose it again",
+                    color = MaterialTheme.colorScheme.error
+                )
+            }
             Text("• Offered: HK$ ${state.priceHkd.ifBlank { "—" }}")
+            Text("• Declared value: HK$ ${state.declaredItemValueHkd.ifBlank { "—" }}")
+        }
+    }
+
+    if (complianceAlerts.isNotEmpty()) {
+        Card(
+            shape = RoundedCornerShape(12.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+        ) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Compliance preview", fontWeight = FontWeight.SemiBold)
+                complianceAlerts.take(4).forEach { alert ->
+                    Text(
+                        "• ${alert.title}: ${alert.message}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = when (alert.severity) {
+                            ComplianceSeverity.BLOCKING -> MaterialTheme.colorScheme.error
+                            ComplianceSeverity.WARNING -> MaterialTheme.colorScheme.onSurface
+                            ComplianceSeverity.INFO -> MaterialTheme.colorScheme.onSurfaceVariant
+                        }
+                    )
+                }
+            }
         }
     }
 
@@ -376,3 +498,8 @@ private fun Step4PriceReview(state: PostFormState, vm: PostTaskViewModel) {
         )
     }
 }
+
+private data class ComplianceDialogState(
+    val alerts: List<ComplianceAlert>,
+    val blocking: Boolean
+)

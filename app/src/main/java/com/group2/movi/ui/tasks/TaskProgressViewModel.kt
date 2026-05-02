@@ -16,7 +16,9 @@ import javax.inject.Inject
 data class ProgressUiState(
     val task: Task? = null,
     val loading: Boolean = true,
-    val acting: Boolean = false
+    val acting: Boolean = false,
+    val error: String? = null,
+    val success: String? = null
 )
 
 @HiltViewModel
@@ -45,10 +47,36 @@ class TaskProgressViewModel @Inject constructor(
     fun cancelTask() = run("cancel") { taskRepo.cancelTask(taskId) }
 
     private fun run(label: String, block: suspend () -> Result<Unit>) {
-        _state.value = _state.value.copy(acting = true)
+        _state.value = _state.value.copy(acting = true, error = null, success = null)
         viewModelScope.launch {
-            block()
-            _state.value = _state.value.copy(acting = false)
+            val result = block()
+            _state.value = _state.value.copy(
+                acting = false,
+                success = if (result.isSuccess) successMessage(label) else null,
+                error = result.exceptionOrNull()?.let(::friendlyError)
+            )
+        }
+    }
+
+    private fun successMessage(label: String): String = when (label) {
+        "pickup" -> "Task marked as picked up."
+        "delivered" -> "Task marked as delivered."
+        "cancel" -> "Task cancelled."
+        else -> "Task updated."
+    }
+
+    private fun friendlyError(error: Throwable): String {
+        val message = error.message.orEmpty()
+        return when {
+            message.contains("network", ignoreCase = true) ->
+                "Network error. Please check your connection and try again."
+            message.contains("accepted before pickup", ignoreCase = true) ->
+                "Task must be accepted before you can mark pickup."
+            message.contains("picked up before delivery", ignoreCase = true) ->
+                "Task must be picked up before you can mark delivery."
+            message.contains("only open tasks can be cancelled", ignoreCase = true) ->
+                "Only open tasks can be cancelled."
+            else -> "Failed to update task status. Please try again."
         }
     }
 }

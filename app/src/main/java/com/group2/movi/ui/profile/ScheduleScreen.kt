@@ -7,8 +7,10 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -18,10 +20,12 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.DropdownMenu
-import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExposedDropdownMenuBox
+import androidx.compose.material3.ExposedDropdownMenuDefaults
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -44,11 +48,18 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
+import com.google.firebase.firestore.GeoPoint
 import com.group2.movi.domain.model.CommuteEntry
-import com.group2.movi.domain.model.CrossingPort
+import com.group2.movi.domain.model.ORDERED_DAYS_OF_WEEK
+import com.group2.movi.domain.model.WEEKEND_DAYS
+import com.group2.movi.domain.model.WORKDAY_DAYS
+import com.group2.movi.domain.model.extractGeoPoint
+import com.group2.movi.domain.model.normalizeDaysOfWeek
+import com.group2.movi.domain.model.scheduleDaySummary
+import com.group2.movi.domain.model.shortDayLabel
+import com.group2.movi.ui.components.displayablePlace
 import com.group2.movi.ui.components.EmptyState
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Box
+import com.group2.movi.ui.components.PlacePickerField
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -117,14 +128,36 @@ fun ScheduleScreen(
 @Composable
 private fun ScheduleCard(entry: CommuteEntry, onDelete: () -> Unit) {
     Card(shape = RoundedCornerShape(12.dp)) {
-        Row(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             Column(modifier = Modifier.weight(1f)) {
-                Text("${entry.dayOfWeek} · ${entry.departureTime}", fontWeight = FontWeight.SemiBold)
+                Text(entry.scheduleDaySummary(), fontWeight = FontWeight.SemiBold)
                 Text(
-                    "${CrossingPort.label(entry.port)} · ${if (entry.direction == "HK_TO_SZ") "HK → SZ" else "SZ → HK"}",
+                    if (entry.direction == "HK_TO_SZ") "HK → Shenzhen" else "Shenzhen → HK",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                if (entry.originLocation != null && entry.destinationLocation != null) {
+                    Spacer(Modifier.height(4.dp))
+                    val fromFallback = entry.originAddress.ifBlank {
+                        "%.3f, %.3f".format(entry.originLocation.latitude, entry.originLocation.longitude)
+                    }
+                    val toFallback = entry.destinationAddress.ifBlank {
+                        "%.3f, %.3f".format(entry.destinationLocation.latitude, entry.destinationLocation.longitude)
+                    }
+                    Text(
+                        "From: ${displayablePlace(entry.originAddress, fromFallback)}",
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 1
+                    )
+                    Text(
+                        "To: ${displayablePlace(entry.destinationAddress, toFallback)}",
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 1
+                    )
+                }
             }
             IconButton(onClick = onDelete) {
                 Icon(Icons.Filled.Delete, contentDescription = "Delete", tint = MaterialTheme.colorScheme.error)
@@ -136,32 +169,59 @@ private fun ScheduleCard(entry: CommuteEntry, onDelete: () -> Unit) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun AddScheduleDialog(onDismiss: () -> Unit, onAdd: (CommuteEntry) -> Unit) {
-    val days = listOf("MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY", "SUNDAY")
-    var day by remember { mutableStateOf(days.first()) }
-    var time by remember { mutableStateOf("18:00") }
-    var port by remember { mutableStateOf(CrossingPort.FUTIAN) }
+    var selectedDays by remember { mutableStateOf(WORKDAY_DAYS) }
     var direction by remember { mutableStateOf("SZ_TO_HK") }
+    var originAddress by remember { mutableStateOf("") }
+    var originLocation by remember { mutableStateOf<GeoPoint?>(null) }
+    var destinationAddress by remember { mutableStateOf("") }
+    var destinationLocation by remember { mutableStateOf<GeoPoint?>(null) }
+    val locationsValid = originLocation != null && destinationLocation != null
+    val hasWorkdays = WORKDAY_DAYS.all(selectedDays::contains)
+    val hasWeekend = WEEKEND_DAYS.all(selectedDays::contains)
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Add commute") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                DropdownPicker(label = "Day", options = days, selected = day, onSelect = { day = it })
-                OutlinedTextField(
-                    value = time,
-                    onValueChange = { time = it.take(5) },
-                    label = { Text("Departure time (HH:mm)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
+                Text(
+                    "Choose the days this route usually applies. Workdays and Weekend are shortcuts only.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                DropdownPicker(
-                    label = "Port",
-                    options = CrossingPort.ALL,
-                    displayOf = { CrossingPort.label(it) },
-                    selected = port,
-                    onSelect = { port = it }
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    item {
+                        FilterChip(
+                            selected = hasWorkdays,
+                            onClick = { selectedDays = togglePresetDays(selectedDays, WORKDAY_DAYS) },
+                            label = { Text("Workdays") }
+                        )
+                    }
+                    item {
+                        FilterChip(
+                            selected = hasWeekend,
+                            onClick = { selectedDays = togglePresetDays(selectedDays, WEEKEND_DAYS) },
+                            label = { Text("Weekend") }
+                        )
+                    }
+                }
+                DaySelectorRow(
+                    days = ORDERED_DAYS_OF_WEEK.take(4),
+                    selectedDays = selectedDays,
+                    onToggle = { day -> selectedDays = toggleSpecificDay(selectedDays, day) }
                 )
+                DaySelectorRow(
+                    days = ORDERED_DAYS_OF_WEEK.drop(4),
+                    selectedDays = selectedDays,
+                    onToggle = { day -> selectedDays = toggleSpecificDay(selectedDays, day) }
+                )
+                if (selectedDays.isEmpty()) {
+                    Text(
+                        "Pick at least one day.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
                 DropdownPicker(
                     label = "Direction",
                     options = listOf("HK_TO_SZ", "SZ_TO_HK"),
@@ -169,17 +229,86 @@ private fun AddScheduleDialog(onDismiss: () -> Unit, onAdd: (CommuteEntry) -> Un
                     selected = direction,
                     onSelect = { direction = it }
                 )
+                PlacePickerField(
+                    label = "Origin (home / office)",
+                    value = originAddress,
+                    onPlaceSelected = { addr, loc, _ ->
+                        originAddress = addr
+                        originLocation = loc
+                    },
+                    onPasteFallback = { raw ->
+                        val geo = extractGeoPoint(raw)
+                        if (geo != null) {
+                            originLocation = geo
+                            originAddress = "%.4f, %.4f".format(geo.latitude, geo.longitude)
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                PlacePickerField(
+                    label = "Destination (office / home)",
+                    value = destinationAddress,
+                    onPlaceSelected = { addr, loc, _ ->
+                        destinationAddress = addr
+                        destinationLocation = loc
+                    },
+                    onPasteFallback = { raw ->
+                        val geo = extractGeoPoint(raw)
+                        if (geo != null) {
+                            destinationLocation = geo
+                            destinationAddress = "%.4f, %.4f".format(geo.latitude, geo.longitude)
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (!locationsValid) {
+                    Text(
+                        "Pick both origin and destination so Movi can match tasks along your route.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
         },
         confirmButton = {
-            Button(onClick = {
-                onAdd(CommuteEntry(day, time, port, direction))
-            }) { Text("Add") }
+            Button(
+                onClick = {
+                    onAdd(
+                        CommuteEntry(
+                            daysOfWeek = selectedDays,
+                            direction = direction,
+                            originLocation = originLocation,
+                            originAddress = originAddress,
+                            destinationLocation = destinationLocation,
+                            destinationAddress = destinationAddress
+                        )
+                    )
+                },
+                enabled = selectedDays.isNotEmpty() && locationsValid
+            ) { Text("Add") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
     )
 }
 
+@Composable
+private fun DaySelectorRow(
+    days: List<String>,
+    selectedDays: List<String>,
+    onToggle: (String) -> Unit
+) {
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        days.forEach { day ->
+            FilterChip(
+                selected = day in selectedDays,
+                onClick = { onToggle(day) },
+                label = { Text(shortDayLabel(day)) }
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun <T> DropdownPicker(
     label: String,
@@ -189,30 +318,35 @@ private fun <T> DropdownPicker(
     onSelect: (T) -> Unit
 ) {
     var expanded by remember { mutableStateOf(false) }
-    Box(modifier = Modifier.fillMaxWidth()) {
+    ExposedDropdownMenuBox(expanded = expanded, onExpandedChange = { expanded = it }) {
         OutlinedTextField(
             value = displayOf(selected),
             onValueChange = {},
             readOnly = true,
             label = { Text(label) },
-            trailingIcon = {
-                Icon(Icons.Filled.ArrowDropDown, contentDescription = null)
-            },
-            modifier = Modifier.fillMaxWidth().clickable { expanded = true }
+            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded) },
+            modifier = Modifier.fillMaxWidth().menuAnchor()
         )
-        DropdownMenu(
-            expanded = expanded,
-            onDismissRequest = { expanded = false }
-        ) {
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
             options.forEach { opt ->
                 DropdownMenuItem(
                     text = { Text(displayOf(opt)) },
-                    onClick = {
-                        onSelect(opt)
-                        expanded = false
-                    }
+                    onClick = { onSelect(opt); expanded = false }
                 )
             }
         }
     }
+}
+
+internal fun toggleSpecificDay(current: List<String>, day: String): List<String> {
+    return normalizeDaysOfWeek(
+        if (day in current) current - day else current + day
+    )
+}
+
+internal fun togglePresetDays(current: List<String>, presetDays: List<String>): List<String> {
+    val presetSelected = presetDays.all(current::contains)
+    return normalizeDaysOfWeek(
+        if (presetSelected) current - presetDays.toSet() else current + presetDays
+    )
 }

@@ -4,11 +4,12 @@ import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.google.firebase.Timestamp
+import com.google.firebase.firestore.GeoPoint
 import com.group2.movi.data.repository.TaskRepository
 import com.group2.movi.data.repository.UserRepository
-import com.group2.movi.domain.model.CrossingPort
 import com.group2.movi.domain.model.Task
 import com.group2.movi.domain.model.TaskCategory
+import com.group2.movi.domain.model.extractGeoPoint
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -25,23 +26,35 @@ data class PostFormState(
     val localPhotoUri: Uri? = null,
     val uploadedPhotoUrl: String? = null,
     val uploadingPhoto: Boolean = false,
+    val photoUploadError: String? = null,
     val pickupAddress: String = "",
+    val pickupLocation: GeoPoint? = null,
     val dropoffAddress: String = "",
-    val crossingPort: String = CrossingPort.FUTIAN,
+    val dropoffLocation: GeoPoint? = null,
     val direction: String = "SZ_TO_HK",
     val deadlineEpochMs: Long? = null,
     val isUrgent: Boolean = false,
     val priceHkd: String = "",
+    val declaredItemValueHkd: String = "",
     val customsConfirmed: Boolean = false,
     val submitting: Boolean = false,
     val submitError: String? = null,
     val submitted: Boolean = false
 ) {
+    val hasSelectedPhoto: Boolean
+        get() = localPhotoUri != null
+
+    val hasUploadedPhoto: Boolean
+        get() = !uploadedPhotoUrl.isNullOrBlank()
+
+    val photoReadyForSubmit: Boolean
+        get() = !hasSelectedPhoto || hasUploadedPhoto
+
     val stepValid: Boolean
         get() = when (step) {
-            0 -> title.length in 5..80 && description.length <= 500 && category.isNotBlank()
-            1 -> pickupAddress.isNotBlank() && dropoffAddress.isNotBlank()
-            2 -> crossingPort.isNotBlank() && direction.isNotBlank() && deadlineEpochMs != null
+            0 -> title.trim().length in 5..80 && description.trim().length <= 500 && category.isNotBlank()
+            1 -> pickupAddress.trim().isNotBlank() && dropoffAddress.trim().isNotBlank()
+            2 -> direction.isNotBlank() && deadlineEpochMs != null
                     && deadlineEpochMs > System.currentTimeMillis() + 2 * 60 * 60 * 1000L
             3 -> {
                 val price = priceHkd.toDoubleOrNull()
@@ -63,13 +76,40 @@ class PostTaskViewModel @Inject constructor(
     fun setCategory(c: String) = _state.update { it.copy(category = c) }
     fun setTitle(v: String) = _state.update { it.copy(title = v.take(80)) }
     fun setDescription(v: String) = _state.update { it.copy(description = v.take(500)) }
-    fun setPickupAddress(v: String) = _state.update { it.copy(pickupAddress = v) }
-    fun setDropoffAddress(v: String) = _state.update { it.copy(dropoffAddress = v) }
-    fun setPort(v: String) = _state.update { it.copy(crossingPort = v) }
+
+    fun setPickupPlace(address: String, loc: GeoPoint, placeId: String) {
+        _state.update { it.copy(pickupAddress = address, pickupLocation = loc) }
+    }
+
+    fun setDropoffPlace(address: String, loc: GeoPoint, placeId: String) {
+        _state.update { it.copy(dropoffAddress = address, dropoffLocation = loc) }
+    }
+
+    fun setPickupFromPaste(raw: String) {
+        val geo = extractGeoPoint(raw)
+        _state.update {
+            it.copy(
+                pickupAddress = if (geo != null) "%.4f, %.4f".format(geo.latitude, geo.longitude) else raw.trim(),
+                pickupLocation = geo
+            )
+        }
+    }
+
+    fun setDropoffFromPaste(raw: String) {
+        val geo = extractGeoPoint(raw)
+        _state.update {
+            it.copy(
+                dropoffAddress = if (geo != null) "%.4f, %.4f".format(geo.latitude, geo.longitude) else raw.trim(),
+                dropoffLocation = geo
+            )
+        }
+    }
+
     fun setDirection(v: String) = _state.update { it.copy(direction = v) }
     fun setDeadline(epochMs: Long) = _state.update { it.copy(deadlineEpochMs = epochMs) }
     fun setUrgent(v: Boolean) = _state.update { it.copy(isUrgent = v) }
     fun setPrice(v: String) = _state.update { it.copy(priceHkd = v.filter { c -> c.isDigit() || c == '.' }) }
+    fun setDeclaredItemValue(v: String) = _state.update { it.copy(declaredItemValueHkd = v.filter { c -> c.isDigit() || c == '.' }) }
     fun setCustoms(v: Boolean) = _state.update { it.copy(customsConfirmed = v) }
 
     fun next() {
@@ -82,18 +122,34 @@ class PostTaskViewModel @Inject constructor(
     }
 
     fun selectPhoto(uri: Uri?) {
-        _state.update { it.copy(localPhotoUri = uri) }
+        _state.update {
+            it.copy(
+                localPhotoUri = uri,
+                uploadedPhotoUrl = null,
+                uploadingPhoto = false,
+                photoUploadError = null,
+                submitError = null
+            )
+        }
         if (uri != null) uploadPhoto(uri)
     }
 
     private fun uploadPhoto(uri: Uri) {
-        _state.update { it.copy(uploadingPhoto = true) }
+        _state.update {
+            it.copy(
+                uploadingPhoto = true,
+                uploadedPhotoUrl = null,
+                photoUploadError = null,
+                submitError = null
+            )
+        }
         viewModelScope.launch {
             val res = taskRepo.uploadItemPhoto(uri)
             _state.update {
                 it.copy(
                     uploadingPhoto = false,
-                    uploadedPhotoUrl = res.getOrNull()
+                    uploadedPhotoUrl = res.getOrNull(),
+                    photoUploadError = res.exceptionOrNull()?.let(::friendlyPhotoUploadError)
                 )
             }
         }
@@ -102,6 +158,19 @@ class PostTaskViewModel @Inject constructor(
     fun submit() {
         val s = _state.value
         if (!s.stepValid) return
+        if (s.uploadingPhoto) {
+            _state.update { it.copy(submitError = "Please wait for the photo upload to finish.") }
+            return
+        }
+        if (!s.photoReadyForSubmit) {
+            _state.update {
+                it.copy(
+                    submitError = it.photoUploadError
+                        ?: "The selected photo was not uploaded. Please try choosing the photo again."
+                )
+            }
+            return
+        }
         val uid = userRepo.currentUid ?: run {
             _state.update { it.copy(submitError = "Please sign in first.") }
             return
@@ -109,22 +178,11 @@ class PostTaskViewModel @Inject constructor(
         _state.update { it.copy(submitting = true, submitError = null) }
         viewModelScope.launch {
             val me = userRepo.getUser(uid)
-            val task = Task(
+            val task = buildTaskDraft(
+                state = s,
                 requesterId = uid,
                 requesterName = me?.displayName ?: "",
-                requesterRating = me?.rating ?: 0.0,
-                category = s.category,
-                title = s.title.trim(),
-                description = s.description.trim(),
-                itemPhotoUrl = s.uploadedPhotoUrl,
-                pickupAddress = s.pickupAddress.trim(),
-                dropoffAddress = s.dropoffAddress.trim(),
-                crossingPort = s.crossingPort,
-                direction = s.direction,
-                requiredBefore = s.deadlineEpochMs?.let { Timestamp(java.util.Date(it)) },
-                offeredPrice = s.priceHkd.toDoubleOrNull() ?: 0.0,
-                isUrgent = s.isUrgent,
-                customsDeclaration = true
+                requesterRating = me?.rating ?: 0.0
             )
             val res = taskRepo.postTask(task)
             _state.update {
@@ -133,4 +191,41 @@ class PostTaskViewModel @Inject constructor(
             }
         }
     }
+
+    private fun friendlyPhotoUploadError(error: Throwable): String {
+        val message = error.message.orEmpty()
+        return when {
+            message.contains("permission", ignoreCase = true) ->
+                "Photo upload was blocked by Firebase Storage permissions."
+            message.contains("network", ignoreCase = true) ->
+                "Photo upload failed because of a network problem."
+            else -> "Photo upload failed. Please try selecting the image again."
+        }
+    }
 }
+
+internal fun buildTaskDraft(
+    state: PostFormState,
+    requesterId: String = "",
+    requesterName: String = "",
+    requesterRating: Double = 0.0
+): Task = Task(
+    requesterId = requesterId,
+    requesterName = requesterName,
+    requesterRating = requesterRating,
+    category = state.category,
+    title = state.title.trim(),
+    description = state.description.trim(),
+    itemPhotoUrl = state.uploadedPhotoUrl,
+    pickupLocation = state.pickupLocation,
+    pickupAddress = state.pickupAddress.trim(),
+    dropoffLocation = state.dropoffLocation,
+    dropoffAddress = state.dropoffAddress.trim(),
+    direction = state.direction,
+    requiredBefore = state.deadlineEpochMs?.let { Timestamp(java.util.Date(it)) },
+    offeredPrice = state.priceHkd.toDoubleOrNull() ?: 0.0,
+    declaredItemValueHkd = state.declaredItemValueHkd.toDoubleOrNull(),
+    isUrgent = state.isUrgent,
+    customsDeclaration = state.customsConfirmed,
+    escrowHoldAmount = state.priceHkd.toDoubleOrNull() ?: 0.0
+)

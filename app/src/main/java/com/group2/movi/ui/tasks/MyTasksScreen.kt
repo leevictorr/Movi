@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -35,6 +36,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
+import com.group2.movi.domain.model.HIGH_ROUTE_MATCH_PERCENT
 import com.group2.movi.domain.model.Task
 import com.group2.movi.domain.model.TaskStatus
 import com.group2.movi.ui.components.EmptyState
@@ -83,7 +85,11 @@ fun MyTasksScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     items(list, key = { it.taskId }) { task ->
-                        MyTaskRow(task = task, onClick = { onTaskClick(task.taskId) })
+                        MyTaskRow(
+                            task = task,
+                            matchCount = if (tab == 0) state.requesterMatchCounts[task.taskId] else null,
+                            onClick = { onTaskClick(task.taskId) }
+                        )
                     }
                 }
             }
@@ -92,7 +98,7 @@ fun MyTasksScreen(
 }
 
 @Composable
-private fun MyTaskRow(task: Task, onClick: () -> Unit) {
+private fun MyTaskRow(task: Task, matchCount: Int?, onClick: () -> Unit) {
     Card(
         modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
         shape = RoundedCornerShape(12.dp),
@@ -107,11 +113,26 @@ private fun MyTaskRow(task: Task, onClick: () -> Unit) {
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                if (task.status == TaskStatus.OPEN && matchCount != null) {
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        if (matchCount > 0) "$matchCount carriers with $HIGH_ROUTE_MATCH_PERCENT%+ route match"
+                        else "No carriers above the $HIGH_ROUTE_MATCH_PERCENT% route-match threshold yet",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (matchCount > 0) MoviAccent else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
-            Pill(
-                text = statusLabel(task.status),
-                color = statusColor(task.status)
-            )
+            Column(horizontalAlignment = Alignment.End) {
+                Pill(
+                    text = statusLabel(task.status),
+                    color = statusColor(task.status)
+                )
+                if (task.status == TaskStatus.OPEN && (matchCount ?: 0) > 0) {
+                    Spacer(Modifier.height(4.dp))
+                    Pill("$matchCount routes", MoviAccent)
+                }
+            }
         }
     }
 }

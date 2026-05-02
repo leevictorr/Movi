@@ -37,10 +37,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
+import coil.compose.AsyncImage
+import com.group2.movi.domain.model.EscrowStatus
 import com.group2.movi.domain.model.TaskStatus
+import com.group2.movi.ui.components.displayablePlace
 import com.group2.movi.ui.components.InfoRow
 import com.group2.movi.ui.components.LoadingBox
 import com.group2.movi.ui.theme.MoviAccent
@@ -48,7 +52,6 @@ import com.group2.movi.ui.theme.MoviAccent
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TaskProgressScreen(
-    taskId: String,
     onBack: () -> Unit,
     onChat: () -> Unit,
     onConfirmDelivery: () -> Unit,
@@ -83,18 +86,74 @@ fun TaskProgressScreen(
                 modifier = Modifier.padding(padding).fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
+                val uid = vm.currentUid
+                val isRequester = uid != null && uid == task.requesterId
+                val isCarrier = uid != null && uid == task.carrierId
+
                 StatusStepper(status = task.status)
 
                 Card(shape = RoundedCornerShape(12.dp)) {
                     Column(modifier = Modifier.padding(16.dp)) {
                         Text(task.title, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.titleLarge)
+                        if (!task.itemPhotoUrl.isNullOrBlank()) {
+                            Spacer(Modifier.size(12.dp))
+                            AsyncImage(
+                                model = task.itemPhotoUrl,
+                                contentDescription = "Item photo",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(180.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                            )
+                        }
                         Spacer(Modifier.size(8.dp))
                         InfoRow("Category", task.category)
-                        InfoRow("Pickup", task.pickupAddress.ifBlank { "—" })
-                        InfoRow("Drop-off", task.dropoffAddress.ifBlank { "—" })
+                        InfoRow("Pickup", displayablePlace(task.pickupAddress, "—"))
+                        InfoRow("Drop-off", displayablePlace(task.dropoffAddress, "—"))
                         InfoRow("Price", "HK$ ${task.offeredPrice.toInt()}")
                         InfoRow("Status", task.status)
                         task.carrierName?.let { InfoRow("Carrier", it) }
+                        if (task.description.isNotBlank()) {
+                            Spacer(Modifier.size(8.dp))
+                            Text("Description", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
+                            Text(task.description, style = MaterialTheme.typography.bodyMedium)
+                        }
+                    }
+                }
+
+                Card(shape = RoundedCornerShape(12.dp)) {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Text("Escrow & verification", fontWeight = FontWeight.SemiBold)
+                        Spacer(Modifier.size(8.dp))
+                        InfoRow("Escrow status", escrowLabel(task.escrowStatus))
+                        InfoRow("Hold amount", "HK$ ${(task.finalPrice ?: task.offeredPrice).toInt()}")
+                        when {
+                            isCarrier && task.deliveryPin.isNotBlank() -> {
+                                InfoRow("PIN", task.deliveryPin)
+                                InfoRow("QR token", task.deliveryQrToken)
+                                Text(
+                                    "Show either code at handoff. Payment stays frozen until the requester confirms one of them.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            isRequester && task.status == TaskStatus.DELIVERED -> {
+                                Text(
+                                    "Ask the carrier for the 6-digit PIN or QR token before releasing payment.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            task.escrowStatus == EscrowStatus.RELEASED -> {
+                                Text(
+                                    "Payment has been released to the carrier.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MoviAccent
+                                )
+                            }
+                        }
                     }
                 }
 
@@ -102,10 +161,6 @@ fun TaskProgressScreen(
                     onClick = onChat,
                     modifier = Modifier.fillMaxWidth().height(52.dp)
                 ) { Text("Open chat") }
-
-                val uid = vm.currentUid
-                val isRequester = uid != null && uid == task.requesterId
-                val isCarrier = uid != null && uid == task.carrierId
 
                 when {
                     isCarrier && task.status == TaskStatus.ACCEPTED -> {
@@ -128,6 +183,18 @@ fun TaskProgressScreen(
                             modifier = Modifier.fillMaxWidth().height(52.dp)
                         ) { Text("Confirm receipt", fontWeight = FontWeight.SemiBold) }
                     }
+                    isRequester && task.status == TaskStatus.CONFIRMED && !task.requesterReviewed -> {
+                        OutlinedButton(
+                            onClick = onConfirmDelivery,
+                            modifier = Modifier.fillMaxWidth().height(52.dp)
+                        ) { Text("Leave carrier review") }
+                    }
+                    isCarrier && (task.status == TaskStatus.DELIVERED || task.status == TaskStatus.CONFIRMED) && !task.carrierReviewed -> {
+                        OutlinedButton(
+                            onClick = onConfirmDelivery,
+                            modifier = Modifier.fillMaxWidth().height(52.dp)
+                        ) { Text("Review requester") }
+                    }
                     isRequester && task.status == TaskStatus.OPEN -> {
                         OutlinedButton(
                             onClick = vm::cancelTask,
@@ -136,9 +203,31 @@ fun TaskProgressScreen(
                         ) { Text("Cancel task", color = MaterialTheme.colorScheme.error) }
                     }
                 }
+
+                state.success?.let {
+                    Text(
+                        it,
+                        color = MoviAccent,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+                state.error?.let {
+                    Text(
+                        it,
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
             }
         }
     }
+}
+
+private fun escrowLabel(status: String): String = when (status) {
+    EscrowStatus.HELD -> "Held"
+    EscrowStatus.RELEASED -> "Released"
+    EscrowStatus.DISPUTED -> "Disputed"
+    else -> "Pending"
 }
 
 @Composable

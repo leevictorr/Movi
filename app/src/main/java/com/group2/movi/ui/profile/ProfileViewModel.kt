@@ -18,8 +18,19 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import javax.inject.Inject
+
+private const val WEEK_MS = 7L * 24 * 60 * 60 * 1000
+private const val MONTH_MS = 30L * 24 * 60 * 60 * 1000
+
+data class EditProfileState(
+    val savingDisplayName: Boolean = false,
+    val uploadingPhoto: Boolean = false,
+    val errorMessage: String? = null,
+    val infoMessage: String? = null
+)
 
 @HiltViewModel
 class ProfileViewModel @Inject constructor(
@@ -52,24 +63,66 @@ class ProfileViewModel @Inject constructor(
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     }
 
-    private val _photoUploading = MutableStateFlow(false)
-    val photoUploading: StateFlow<Boolean> = _photoUploading.asStateFlow()
+    private val _editProfileState = MutableStateFlow(EditProfileState())
+    val editProfileState: StateFlow<EditProfileState> = _editProfileState.asStateFlow()
 
     fun updateDisplayName(name: String, onDone: () -> Unit) {
         val uid = currentUid ?: return
+        _editProfileState.update {
+            it.copy(savingDisplayName = true, errorMessage = null, infoMessage = null)
+        }
         viewModelScope.launch {
-            userRepo.updateDisplayName(uid, name.trim())
-            onDone()
+            val result = userRepo.updateDisplayName(uid, name.trim())
+            if (result.isSuccess) {
+                _editProfileState.update {
+                    it.copy(savingDisplayName = false, errorMessage = null, infoMessage = "Profile updated.")
+                }
+                onDone()
+            } else {
+                _editProfileState.update {
+                    it.copy(
+                        savingDisplayName = false,
+                        errorMessage = friendlyProfileError(
+                            result.exceptionOrNull(),
+                            fallback = "Failed to update profile. Please try again."
+                        ),
+                        infoMessage = null
+                    )
+                }
+            }
         }
     }
 
     fun uploadPhoto(uri: Uri) {
         val uid = currentUid ?: return
-        _photoUploading.value = true
-        viewModelScope.launch {
-            userRepo.uploadProfilePhoto(uid, uri)
-            _photoUploading.value = false
+        _editProfileState.update {
+            it.copy(uploadingPhoto = true, errorMessage = null, infoMessage = null)
         }
+        viewModelScope.launch {
+            val result = userRepo.uploadProfilePhoto(uid, uri)
+            _editProfileState.update {
+                if (result.isSuccess) {
+                    it.copy(
+                        uploadingPhoto = false,
+                        errorMessage = null,
+                        infoMessage = "Photo updated."
+                    )
+                } else {
+                    it.copy(
+                        uploadingPhoto = false,
+                        errorMessage = friendlyProfileError(
+                            result.exceptionOrNull(),
+                            fallback = "Failed to upload photo. Please try again."
+                        ),
+                        infoMessage = null
+                    )
+                }
+            }
+        }
+    }
+
+    fun clearEditProfileFeedback() {
+        _editProfileState.update { it.copy(errorMessage = null, infoMessage = null) }
     }
 
     fun addSchedule(entry: CommuteEntry) {
@@ -84,19 +137,44 @@ class ProfileViewModel @Inject constructor(
 
     fun logout() = authRepo.logout()
 
-    /** Sum earnings from confirmed/delivered tasks where user was the carrier. */
-    fun earnings(list: List<Task>): Triple<Double, Double, Double> {
-        val now = System.currentTimeMillis()
-        val weekMs = 7L * 24 * 60 * 60 * 1000
-        val monthMs = 30L * 24 * 60 * 60 * 1000
-        val completed = list.filter {
-            it.status == TaskStatus.DELIVERED || it.status == TaskStatus.CONFIRMED
-        }
+    /** Sum earnings only after payment release for tasks where the user was the carrier. */
+    fun earnings(list: List<Task>): Triple<Double, Double, Double> =
+        calculateEarnings(list, System.currentTimeMillis())
+
+    fun computedStats(list: List<Task>): Pair<Int, Double> {
+        val completed = list.filter(::countsTowardsEarnings)
         val all = completed.sumOf { it.finalPrice ?: it.offeredPrice }
-        val month = completed.filter { (it.deliveredAt?.toDate()?.time ?: 0) > now - monthMs }
-            .sumOf { it.finalPrice ?: it.offeredPrice }
-        val week = completed.filter { (it.deliveredAt?.toDate()?.time ?: 0) > now - weekMs }
-            .sumOf { it.finalPrice ?: it.offeredPrice }
-        return Triple(week, month, all)
+        return completed.size to all
+    }
+}
+
+internal fun calculateEarnings(list: List<Task>, nowMillis: Long): Triple<Double, Double, Double> {
+    val completed = list.filter(::countsTowardsEarnings)
+    val all = completed.sumOf(::earningAmount)
+    val month = completed.filter {
+        (earningTimestampMillis(it) ?: 0L) > nowMillis - MONTH_MS
+    }
+        .sumOf(::earningAmount)
+    val week = completed.filter {
+        (earningTimestampMillis(it) ?: 0L) > nowMillis - WEEK_MS
+    }
+        .sumOf(::earningAmount)
+    return Triple(week, month, all)
+}
+
+internal fun countsTowardsEarnings(task: Task): Boolean = task.status == TaskStatus.CONFIRMED
+
+internal fun earningTimestampMillis(task: Task): Long? {
+    return task.escrowReleasedAt?.toDate()?.time ?: task.deliveredAt?.toDate()?.time
+}
+
+internal fun earningAmount(task: Task): Double = task.finalPrice ?: task.offeredPrice
+
+private fun friendlyProfileError(error: Throwable?, fallback: String): String {
+    val message = error?.message.orEmpty()
+    return when {
+        message.contains("network", ignoreCase = true) ->
+            "Network error. Please check your connection and try again."
+        else -> fallback
     }
 }

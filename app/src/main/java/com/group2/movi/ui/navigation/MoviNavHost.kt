@@ -1,17 +1,18 @@
 package com.group2.movi.ui.navigation
 
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Icon
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Text
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Assignment
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Person
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
@@ -25,6 +26,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.navArgument
 import androidx.navigation.NavType
 import androidx.compose.ui.unit.dp
+import androidx.hilt.navigation.compose.hiltViewModel
 import com.group2.movi.ui.auth.EmailVerifyScreen
 import com.group2.movi.ui.auth.LoginScreen
 import com.group2.movi.ui.auth.RegisterScreen
@@ -35,6 +37,7 @@ import com.group2.movi.ui.post.PostTaskScreen
 import com.group2.movi.ui.profile.EditProfileScreen
 import com.group2.movi.ui.profile.EarningsScreen
 import com.group2.movi.ui.profile.ProfileScreen
+import com.group2.movi.ui.profile.RealNameVerifyScreen
 import com.group2.movi.ui.profile.ReviewsScreen
 import com.group2.movi.ui.profile.ScheduleScreen
 import com.group2.movi.ui.tasks.ChatScreen
@@ -42,7 +45,7 @@ import com.group2.movi.ui.tasks.DeliveryConfirmScreen
 import com.group2.movi.ui.tasks.MyTasksScreen
 import com.group2.movi.ui.tasks.TaskProgressScreen
 
-@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MoviNavHost(navController: NavHostController) {
     val backStack by navController.currentBackStackEntryAsState()
@@ -142,6 +145,7 @@ fun MoviNavHost(navController: NavHostController) {
             composable(Screen.Profile.route) {
                 ProfileScreen(
                     onEditProfile = { navController.navigate(Screen.EditProfile.route) },
+                    onRealNameVerify = { navController.navigate(Screen.RealNameVerify.route) },
                     onSchedule = { navController.navigate(Screen.Schedule.route) },
                     onEarnings = { navController.navigate(Screen.Earnings.route) },
                     onReviews = { navController.navigate(Screen.Reviews.route) },
@@ -160,14 +164,14 @@ fun MoviNavHost(navController: NavHostController) {
             ) { entry ->
                 val taskId = entry.arguments?.getString(Screen.TaskDetail.ARG) ?: return@composable
                 TaskDetailScreen(
-                    taskId = taskId,
                     onBack = { navController.popBackStack() },
                     onAccepted = {
                         navController.navigate(Screen.TaskProgress.create(taskId)) {
                             popUpTo(Screen.Home.route)
                         }
                     },
-                    onChat = { navController.navigate(Screen.Chat.create(taskId)) }
+                    onChat = { navController.navigate(Screen.Chat.create(taskId)) },
+                    vm = hiltViewModel(entry)
                 )
             }
 
@@ -177,10 +181,10 @@ fun MoviNavHost(navController: NavHostController) {
             ) { entry ->
                 val taskId = entry.arguments?.getString(Screen.TaskProgress.ARG) ?: return@composable
                 TaskProgressScreen(
-                    taskId = taskId,
                     onBack = { navController.popBackStack() },
                     onChat = { navController.navigate(Screen.Chat.create(taskId)) },
-                    onConfirmDelivery = { navController.navigate(Screen.DeliveryConfirm.create(taskId)) }
+                    onConfirmDelivery = { navController.navigate(Screen.DeliveryConfirm.create(taskId)) },
+                    vm = hiltViewModel(entry)
                 )
             }
 
@@ -188,10 +192,9 @@ fun MoviNavHost(navController: NavHostController) {
                 route = Screen.Chat.route,
                 arguments = listOf(navArgument(Screen.Chat.ARG) { type = NavType.StringType })
             ) { entry ->
-                val taskId = entry.arguments?.getString(Screen.Chat.ARG) ?: return@composable
                 ChatScreen(
-                    taskId = taskId,
-                    onBack = { navController.popBackStack() }
+                    onBack = { navController.popBackStack() },
+                    vm = hiltViewModel(entry)
                 )
             }
 
@@ -199,16 +202,21 @@ fun MoviNavHost(navController: NavHostController) {
                 route = Screen.DeliveryConfirm.route,
                 arguments = listOf(navArgument(Screen.DeliveryConfirm.ARG) { type = NavType.StringType })
             ) { entry ->
-                val taskId = entry.arguments?.getString(Screen.DeliveryConfirm.ARG) ?: return@composable
                 DeliveryConfirmScreen(
-                    taskId = taskId,
-                    onDone = { navController.popBackStack() }
+                    onDone = { navController.popBackStack() },
+                    vm = hiltViewModel(entry)
                 )
             }
 
             // Profile sub-screens
             composable(Screen.EditProfile.route) {
-                EditProfileScreen(onBack = { navController.popBackStack() })
+                EditProfileScreen(
+                    onBack = { navController.popBackStack() },
+                    onVerifyRealName = { navController.navigate(Screen.RealNameVerify.route) }
+                )
+            }
+            composable(Screen.RealNameVerify.route) {
+                RealNameVerifyScreen(onBack = { navController.popBackStack() })
             }
             composable(Screen.Schedule.route) {
                 ScheduleScreen(onBack = { navController.popBackStack() })

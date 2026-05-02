@@ -1,5 +1,6 @@
 package com.group2.movi.ui.tasks
 
+import android.net.Uri
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -15,6 +16,15 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
+data class ChatComposerState(
+    val draft: String = "",
+    val attachmentUri: Uri? = null,
+    val attachmentLabel: String = "Item photo",
+    val sending: Boolean = false,
+    val error: String? = null,
+    val success: String? = null
+)
+
 @HiltViewModel
 class ChatViewModel @Inject constructor(
     savedState: SavedStateHandle,
@@ -28,19 +38,64 @@ class ChatViewModel @Inject constructor(
     val messages: StateFlow<List<Message>> = chatRepo.observeMessages(taskId)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    private val _draft = MutableStateFlow("")
-    val draft: StateFlow<String> = _draft.asStateFlow()
+    private val _composer = MutableStateFlow(ChatComposerState())
+    val composer: StateFlow<ChatComposerState> = _composer.asStateFlow()
 
-    fun setDraft(v: String) { _draft.value = v }
+    fun setDraft(v: String) { _composer.value = _composer.value.copy(draft = v) }
+
+    fun setAttachment(uri: Uri?) {
+        _composer.value = _composer.value.copy(attachmentUri = uri)
+    }
+
+    fun setAttachmentLabel(label: String) {
+        _composer.value = _composer.value.copy(attachmentLabel = label)
+    }
 
     fun send() {
-        val text = _draft.value.trim()
-        val uid = currentUid ?: return
-        if (text.isEmpty()) return
-        _draft.value = ""
+        val state = _composer.value
+        val text = state.draft.trim()
+        val attachment = state.attachmentUri
+        val uid = currentUid ?: run {
+            _composer.value = state.copy(error = "Please sign in first.")
+            return
+        }
+        if ((text.isEmpty() && attachment == null) || state.sending) return
+
+        _composer.value = state.copy(sending = true, error = null, success = null)
         viewModelScope.launch {
             val me = userRepo.getUser(uid)
-            chatRepo.sendMessage(taskId, uid, me?.displayName ?: "User", text)
+            val imageUrl = attachment?.let { chatRepo.uploadChatImage(it).getOrElse { error ->
+                _composer.value = _composer.value.copy(
+                    sending = false,
+                    error = friendlyError(error)
+                )
+                return@launch
+            } }
+            val result = chatRepo.sendMessage(
+                taskId = taskId,
+                senderId = uid,
+                senderName = me?.displayName ?: "User",
+                text = text,
+                imageUrl = imageUrl,
+                imageLabel = if (imageUrl != null) state.attachmentLabel else null
+            )
+            if (result.isFailure) {
+                _composer.value = _composer.value.copy(
+                    sending = false,
+                    error = friendlyError(result.exceptionOrNull())
+                )
+            } else {
+                _composer.value = ChatComposerState(success = "Message sent.")
+            }
+        }
+    }
+
+    private fun friendlyError(error: Throwable?): String {
+        val message = error?.message.orEmpty()
+        return when {
+            message.contains("network", ignoreCase = true) ->
+                "Network error. Message was not sent."
+            else -> "Failed to send message. Please try again."
         }
     }
 }

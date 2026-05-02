@@ -72,7 +72,7 @@ fun LoginScreen(
         OutlinedTextField(
             value = email,
             onValueChange = { email = it },
-            label = { Text("Campus email") },
+            label = { Text("Email") },
             singleLine = true,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
             modifier = Modifier.fillMaxWidth()
@@ -102,6 +102,14 @@ fun LoginScreen(
             Text(
                 (state as AuthUiState.Error).message,
                 color = MaterialTheme.colorScheme.error,
+                style = MaterialTheme.typography.bodySmall
+            )
+        }
+        if (state is AuthUiState.Notice) {
+            Spacer(Modifier.height(8.dp))
+            Text(
+                (state as AuthUiState.Notice).message,
+                color = MaterialTheme.colorScheme.primary,
                 style = MaterialTheme.typography.bodySmall
             )
         }

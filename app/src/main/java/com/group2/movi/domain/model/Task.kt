@@ -20,18 +20,27 @@ data class Task(
     val pickupAddress: String = "",
     val dropoffLocation: GeoPoint? = null,
     val dropoffAddress: String = "",
-    val crossingPort: String = CrossingPort.FUTIAN,
+    val crossingPort: String = "", // legacy Firestore compatibility placeholder
     val direction: String = "SZ_TO_HK", // HK_TO_SZ or SZ_TO_HK
     val requiredBefore: Timestamp? = null,
     val offeredPrice: Double = 0.0,
+    val declaredItemValueHkd: Double? = null,
     val finalPrice: Double? = null,
     val escrowHeld: Boolean = false,
+    val escrowStatus: String = EscrowStatus.NOT_HELD,
+    val escrowHoldAmount: Double = 0.0,
+    val deliveryPin: String = "",
+    val deliveryQrToken: String = "",
     val customsDeclaration: Boolean = false,
     val isUrgent: Boolean = false,
+    val requesterReviewed: Boolean = false,
+    val carrierReviewed: Boolean = false,
     val createdAt: Timestamp? = null,
     val acceptedAt: Timestamp? = null,
     val pickedUpAt: Timestamp? = null,
-    val deliveredAt: Timestamp? = null
+    val deliveredAt: Timestamp? = null,
+    val escrowHeldAt: Timestamp? = null,
+    val escrowReleasedAt: Timestamp? = null
 )
 
 object TaskStatus {
@@ -51,6 +60,13 @@ object TaskCategory {
     const val MEDICINE = "MEDICINE"
     const val OTHER = "OTHER"
     val ALL = listOf(FOOD, PARCEL, DOCUMENT, MEDICINE, OTHER)
+}
+
+object EscrowStatus {
+    const val NOT_HELD = "NOT_HELD"
+    const val HELD = "HELD"
+    const val RELEASED = "RELEASED"
+    const val DISPUTED = "DISPUTED"
 }
 
 object CrossingPort {

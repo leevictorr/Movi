@@ -37,7 +37,7 @@ fun EmailVerifyScreen(
         Text("Verify your email", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(8.dp))
         Text(
-            "We sent a verification link to your campus email. Please click it, then tap the button below.",
+            "We sent a verification link to your email. Please click it, then tap the button below.",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center

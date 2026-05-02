@@ -3,6 +3,7 @@ package com.group2.movi.data.repository
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.ktx.toObject
 import com.google.firebase.storage.FirebaseStorage
 import com.group2.movi.domain.model.CommuteEntry
 import com.group2.movi.domain.model.User
@@ -26,15 +27,34 @@ class UserRepository @Inject constructor(
 
     suspend fun getUser(uid: String): User? {
         return try {
-            users().document(uid).get().await().toObject(User::class.java)
+            users().document(uid).get().await().toObject<User>()
         } catch (e: Exception) {
             null
         }
     }
 
     fun observeUser(uid: String): Flow<User?> = callbackFlow {
-        val reg = users().document(uid).addSnapshotListener { snap, _ ->
-            trySend(snap?.toObject(User::class.java))
+        val reg = users().document(uid).addSnapshotListener { snap, error ->
+            if (error != null) {
+                trySend(null)
+                return@addSnapshotListener
+            }
+            trySend(runCatching { snap?.toObject<User>() }.getOrNull())
+        }
+        awaitClose { reg.remove() }
+    }
+
+    fun observeUsersWithCommuteSchedule(excludeUid: String? = null): Flow<List<User>> = callbackFlow {
+        val reg = users().addSnapshotListener { snap, error ->
+            if (error != null) {
+                trySend(emptyList())
+                return@addSnapshotListener
+            }
+            val list = snap?.documents
+                ?.mapNotNull { doc -> runCatching { doc.toObject<User>() }.getOrNull() }
+                ?.filter { it.commuteSchedule.isNotEmpty() && it.userId != excludeUid }
+                ?: emptyList()
+            trySend(list)
         }
         awaitClose { reg.remove() }
     }

@@ -51,10 +51,11 @@ import coil.compose.AsyncImage
 @Composable
 fun EditProfileScreen(
     onBack: () -> Unit,
+    onVerifyRealName: () -> Unit,
     vm: ProfileViewModel = hiltViewModel()
 ) {
     val user by vm.user.collectAsState()
-    val uploading by vm.photoUploading.collectAsState()
+    val editState by vm.editProfileState.collectAsState()
     var name by remember { mutableStateOf("") }
 
     LaunchedEffect(user) { user?.let { if (name.isEmpty()) name = it.displayName } }
@@ -90,11 +91,13 @@ fun EditProfileScreen(
                     .size(120.dp)
                     .clip(CircleShape)
                     .background(MaterialTheme.colorScheme.primaryContainer)
-                    .clickable { pickImage.launch("image/*") },
+                    .clickable(enabled = !editState.uploadingPhoto && !editState.savingDisplayName) {
+                        pickImage.launch("image/*")
+                    },
                 contentAlignment = Alignment.Center
             ) {
                 when {
-                    uploading -> CircularProgressIndicator()
+                    editState.uploadingPhoto -> CircularProgressIndicator()
                     !user?.profilePhotoUrl.isNullOrBlank() -> AsyncImage(
                         model = user!!.profilePhotoUrl,
                         contentDescription = null,
@@ -105,10 +108,27 @@ fun EditProfileScreen(
                 }
             }
             Text("Tap the photo to upload", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            editState.infoMessage?.let {
+                Text(
+                    it,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+            editState.errorMessage?.let {
+                Text(
+                    it,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error
+                )
+            }
 
             OutlinedTextField(
                 value = name,
-                onValueChange = { name = it },
+                onValueChange = {
+                    name = it
+                    vm.clearEditProfileFeedback()
+                },
                 label = { Text("Display name") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
@@ -117,9 +137,26 @@ fun EditProfileScreen(
             Spacer(Modifier.size(4.dp))
             Button(
                 onClick = { vm.updateDisplayName(name, onBack) },
-                enabled = name.trim().length >= 2,
+                enabled = name.trim().length >= 2 && !editState.savingDisplayName && !editState.uploadingPhoto,
                 modifier = Modifier.fillMaxWidth().height(52.dp)
-            ) { Text("Save", fontWeight = FontWeight.SemiBold) }
+            ) {
+                if (editState.savingDisplayName) {
+                    CircularProgressIndicator(modifier = Modifier.height(20.dp))
+                } else {
+                    Text("Save", fontWeight = FontWeight.SemiBold)
+                }
+            }
+
+            Button(
+                onClick = onVerifyRealName,
+                enabled = !editState.savingDisplayName && !editState.uploadingPhoto,
+                modifier = Modifier.fillMaxWidth().height(52.dp)
+            ) {
+                Text(
+                    if (user?.realNameVerification != null) "Review real-name verification" else "Verify real name",
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
         }
     }
 }
